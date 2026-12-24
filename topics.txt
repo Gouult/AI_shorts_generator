@@ -1,0 +1,188 @@
+# Editable topic queue for automated science/space Shorts.
+# One topic per line. Lines starting with # are ignored.
+# Automation uploads private drafts only; you review and publish manually.
+# Used topics are tracked in state/automation_state.json and skipped.
+# Failed topics are retried automatically (up to 3 attempts), then skipped
+# until you run: python automate_youtube.py --retry-failed
+
+# Space and astronomy
+What is dark matter?
+How do black holes form?
+What would happen if the Sun disappeared?
+Why do stars explode?
+What is a quasar?
+How do galaxies collide?
+What is the coldest place in the universe?
+Why does the Moon drift away from Earth?
+What causes solar storms?
+How do rockets reach orbit?
+Why is space silent?
+What is the speed of light?
+Can anything travel faster than light?
+What is quantum entanglement?
+What is a supernova remnant?
+How do planets form?
+Why do stars twinkle?
+What is the fate of the universe?
+Why is the universe expanding?
+What is a wormhole?
+How do we know the age of the universe?
+What happens to the human body in space?
+Could humans live on Mars?
+What is absolute zero?
+
+# Earth and life science
+Why is the sky blue?
+What causes lightning?
+How do volcanoes erupt?
+What is the deepest point in the ocean?
+How do octopuses change color?
+Why do some animals regenerate limbs?
+How do fireflies glow?
+Why do we get goosebumps?
+How does the brain store memories?
+Why do we age?
+How do chameleons change color?
+Why do we dream?
+What is the greenhouse effect?
+Why is the ocean salty?
+How do earthquakes happen?
+What is plate tectonics?
+Why do ice ages happen?
+How did life begin on Earth?
+What is CRISPR?
+How do whales communicate?
+How do magnets work?
+
+# Trending in 2026 (space missions and discoveries)
+What did the Artemis II mission do?
+Why is NASA going back to the Moon?
+What is the Europa Clipper looking for?
+Could life exist under the ice of Europa?
+What was interstellar comet 3I/ATLAS?
+What is an interstellar object?
+What is the Euclid space telescope looking for?
+What are the Little Red Dots found by the James Webb telescope?
+What did the Gaia telescope map?
+What is the Nancy Grace Roman Space Telescope?
+What is the Parker Solar Probe?
+Why do we study the heliosphere?
+What is a gravity assist?
+What happens when a satellite falls back to Earth?
+What is space debris?
+What is the Kessler syndrome?
+Why is Starlink controversial for astronomers?
+Can robots build things in space?
+What is a solar sail?
+How could we reach another star?
+
+# Mind-blowing space facts
+Why is a day on Venus longer than its year?
+Why does it rain diamonds on Neptune?
+What is a rogue planet?
+What is the Boötes Void?
+How big is the observable universe?
+What would a teaspoon of neutron star weigh?
+What is a magnetar?
+What is Hawking radiation?
+What is the event horizon of a black hole?
+What is spaghettification?
+What is the Great Attractor?
+How hot is the Sun's corona?
+Why is the Sun's corona hotter than its surface?
+What is the Oort cloud?
+Why does Saturn have rings?
+What is the Great Red Spot on Jupiter?
+Why are there no stars in some parts of space?
+What is the Fermi paradox?
+What is the Drake equation?
+What is the Kardashev scale?
+
+# Mind and brain
+Why do we get déjà vu?
+Why do some people have no inner voice?
+How does your brain create false memories?
+Why can't you tickle yourself?
+What is the placebo effect?
+Why do we get songs stuck in our heads?
+How does sleep deprivation affect the brain?
+What is the blind spot in your eye?
+Why do we yawn?
+What is consciousness?
+Why do we get butterflies in the stomach?
+What is synesthesia?
+
+# Health and body
+Why do we need sleep?
+How does the immune system work?
+What happens during a fever?
+How do vaccines work?
+Why do we get hiccups?
+What is a gene therapy?
+Can scientists cure type 1 diabetes?
+Can animal organs be transplanted into humans?
+What is the human microbiome?
+How much DNA do you have?
+Why does your stomach not digest itself?
+How does the body repair broken bones?
+
+# Animals and nature
+Why is the immortal jellyfish special?
+Why do octopuses have three hearts?
+How do tardigrades survive in space?
+Why are sharks older than trees?
+How can crows recognize human faces?
+How does a fungus control an ant?
+How do migratory birds find their way?
+What is bioluminescence?
+Why do some frogs survive being frozen?
+What is de-extinction?
+How do bats see in the dark?
+How do spiders make silk?
+How do plants communicate?
+Why do leaves change color in autumn?
+What is the largest living organism on Earth?
+How do coral reefs form?
+
+# Earth and climate
+What is El Niño?
+What is a super El Niño?
+What is the Gulf Stream and why does it matter?
+Could the Gulf Stream collapse?
+What causes a tsunami?
+What causes a hurricane?
+What is the ozone layer?
+How do glaciers move?
+What is a supervolcano?
+What would happen if the Yellowstone supervolcano erupted?
+What is the Ring of Fire?
+Why is the Dead Sea so salty?
+
+# Physics and technology
+How does GPS use relativity?
+What is a quantum computer?
+What is a qubit?
+What is superconductivity?
+How does a nuclear reactor work?
+What is nuclear fusion?
+What is antimatter?
+What is the Higgs boson?
+How does a laser work?
+What is a black hole's information paradox?
+What is the double-slit experiment?
+How do solar panels work?
+What is the Large Hadron Collider?
+What is graphene?
+How does a battery work?
+
+# History and ancient science
+How did the Antikythera mechanism work?
+How did ancient people build the pyramids?
+How did the Romans make concrete that lasts?
+What was the Great Library of Alexandria?
+What was the year without a summer?
+What was the Dancing Plague of 1518?
+What was the Great Molasses Flood?
+How did Eratosthenes measure the Earth?
+What happened at Chernobyl?
+What was the Carrington Event?
