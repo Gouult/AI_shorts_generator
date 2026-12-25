@@ -10,7 +10,7 @@ from cache_utils import file_stamp, read_json, stamp_matches, write_json
 from media import run_ffmpeg
 
 
-CAPTION_STYLE_VERSION = 3
+CAPTION_STYLE_VERSION = 4
 _MATCH_SIMILARITY_THRESHOLD = 0.60
 
 _NUMBER_WORDS = {
@@ -292,6 +292,32 @@ def group_words(words: list[Word]) -> list[list[Word]]:
     return groups
 
 
+def split_hook_words(
+    words: list[Word], hook_text: str
+) -> tuple[list[Word], list[Word]]:
+    """Separate the spoken opening hook from the words shown in captions.
+
+    The hook is shown once at the top of the frame, so repeating its words in
+    the bottom caption blocks would duplicate text and cover the footage.
+    """
+    hook_tokens = hook_text.split()
+    if not hook_tokens or not words:
+        return [], words
+    if len(words) < len(hook_tokens):
+        return [], words
+    head = words[: len(hook_tokens)]
+    expected = [_normalize_token(token) for token in hook_tokens]
+    actual = [_normalize_token(word.text) for word in head]
+    matches = sum(
+        1
+        for left, right in zip(expected, actual)
+        if left == right or _token_similarity(left, right) >= 0.8
+    )
+    if matches < len(hook_tokens):
+        return [], words
+    return head, words[len(hook_tokens) :]
+
+
 def _ass_time(seconds: float) -> str:
     centiseconds = max(0, round(seconds * 100))
     hours, remainder = divmod(centiseconds, 360000)
@@ -339,20 +365,24 @@ def write_ass(
             "MarginL, MarginR, MarginV, Encoding"
         ),
         (
-            "Style: Caption,Arial,96,&H00FFFFFF,&H000000FF,&H00000000,"
-            "&H64000000,-1,0,0,0,100,100,0,0,1,8,2,5,60,60,0,1"
+            # Bottom-center captions sit above the Shorts UI safe area instead
+            # of covering the middle of the footage.
+            "Style: Caption,Arial,84,&H00FFFFFF,&H000000FF,&H00000000,"
+            "&H96000000,-1,0,0,0,100,100,0,0,1,7,2,2,70,70,430,1"
         ),
         (
-            "Style: Hook,Arial,68,&H0000FFFF,&H000000FF,&H80000000,"
-            "&H80000000,-1,0,0,0,100,100,0,0,3,12,0,8,70,70,140,1"
+            # Clean white outlined hook at the top; no opaque banner box.
+            "Style: Hook,Arial,66,&H00FFFFFF,&H000000FF,&H00000000,"
+            "&H78000000,-1,0,0,0,100,100,0,0,1,6,2,8,80,80,200,1"
         ),
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     if hook_text.strip():
+        hook_end = max(0.05, float(hook_duration))
         lines.append(
-            f"Dialogue: 1,{_ass_time(0)},{_ass_time(hook_duration)},Hook,,0,0,0,,"
+            f"Dialogue: 1,{_ass_time(0)},{_ass_time(hook_end)},Hook,,0,0,0,,"
             f"{_escape_ass(hook_text)}"
         )
 
@@ -404,10 +434,11 @@ def burn_captions(
     work_dir: Path,
     model_size: str,
     hook_text: str = "",
-    hook_duration: float = 3.5,
+    hook_duration: float | None = None,
     narration: str = "",
 ) -> None:
     narration_text = " ".join(narration.split())
+    fallback_hook_duration = 3.5 if hook_duration is None else float(hook_duration)
     render_manifest_path = work_dir / "final_render.json"
     render_manifest = read_json(render_manifest_path, {})
     cache_valid = (
@@ -416,7 +447,7 @@ def burn_captions(
         and stamp_matches(output_path, render_manifest.get("output"))
         and render_manifest.get("model") == model_size
         and render_manifest.get("hook") == hook_text
-        and render_manifest.get("hook_duration") == hook_duration
+        and render_manifest.get("hook_duration") == fallback_hook_duration
         and render_manifest.get("narration") == narration_text
     )
     if cache_valid:
@@ -438,9 +469,23 @@ def burn_captions(
             f"{len(asr_words)} transcribed words.",
             flush=True,
         )
+    hook_words, caption_words = split_hook_words(words, hook_text)
+    if hook_words:
+        hook_end = max(0.05, hook_words[-1].end)
+    else:
+        hook_end = max(0.05, fallback_hook_duration)
+    if hook_text.strip():
+        print(
+            f"      Hook ends at {hook_end:.2f}s; "
+            f"{len(hook_words)} hook words hidden from captions.",
+            flush=True,
+        )
     ass_path = work_dir / "captions.ass"
-    write_ass(words, ass_path, hook_text, hook_duration)
-    print(f"      Burning {len(group_words(words))} highlighted caption groups...", flush=True)
+    write_ass(caption_words, ass_path, hook_text, hook_end)
+    print(
+        f"      Burning {len(group_words(caption_words))} highlighted caption groups...",
+        flush=True,
+    )
 
     # Render to a temp file first so an interruption cannot corrupt short.mp4.
     temp_path = output_path.with_name(
@@ -488,7 +533,8 @@ def burn_captions(
             "output": file_stamp(output_path),
             "model": model_size,
             "hook": hook_text,
-            "hook_duration": hook_duration,
+            "hook_duration": fallback_hook_duration,
+            "hook_end": round(hook_end, 3),
             "narration": narration_text,
         },
     )

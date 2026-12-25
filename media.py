@@ -20,10 +20,21 @@ from cache_utils import file_stamp, read_json, stamp_matches, write_json
 WIDTH = 1080
 HEIGHT = 1920
 FPS = 30
-FOOTAGE_SELECTION_VERSION = 6
+FOOTAGE_SELECTION_VERSION = 8
 SHOTS_PER_SCENE = 3
-SCENE_RENDER_VERSION = 6
+SCENE_RENDER_VERSION = 7
+REUSED_QUERY_PENALTY = 0.55
 MIN_PRIMARY_RELEVANCE = 0.60
+# Green/blue-screen stock clips are rejected after download. A chroma backdrop
+# is both strongly colored and nearly uniform; natural foliage, skies, and
+# oceans vary too much in color to trip both checks.
+CHROMA_KEY_MIN_FRACTION = 0.20
+CHROMA_KEY_MAX_SPREAD = 28.0
+# Near-black clips (for example dark prism/light-leak overlays with a few faint
+# streaks) waste seconds of a Short. Night-sky and space clips keep bright
+# highlights, so their 99th-percentile luminance stays well above this bar.
+DARK_CLIP_MAX_MEAN_LUMA = 22.0
+DARK_CLIP_MAX_P99_LUMA = 90.0
 PIXABAY_CACHE_SECONDS = 24 * 60 * 60
 PIXABAY_PER_PAGE = 30
 PIXABAY_VIDEOS_URL = "https://pixabay.com/api/videos/"
@@ -111,6 +122,153 @@ def run_process(command: list[str], cwd: Path | None = None) -> subprocess.Compl
 
 def run_ffmpeg(arguments: list[str], cwd: Path | None = None) -> None:
     run_process(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *arguments], cwd)
+
+
+_LETTERBOX_CACHE: dict[tuple[str, int, int], tuple[int, int, int, int] | None] = {}
+
+
+def _detect_letterbox_crop(source: Path) -> tuple[int, int, int, int] | None:
+    """Return an even-pixel crop that removes baked-in letterbox/pillarbox bars.
+
+    Stock clips often contain hard black bars, which become ugly vertical gaps
+    after a 16:9 clip is cropped to 9:16. Detection uses sampled frames and only
+    crops when opposite edges are consistently black across the clip. Dark space
+    renders with a black background are left alone unless they are true bars.
+    """
+    try:
+        stat = source.stat()
+    except OSError:
+        return None
+    cache_key = (str(source.resolve()), stat.st_size, stat.st_mtime_ns)
+    if cache_key in _LETTERBOX_CACHE:
+        return _LETTERBOX_CACHE[cache_key]
+
+    result: tuple[int, int, int, int] | None = None
+    try:
+        import av
+        import numpy as np
+
+        container = av.open(str(source))
+        try:
+            stream = container.streams.video[0]
+            duration = 0.0
+            if stream.duration and stream.time_base:
+                duration = float(stream.duration * stream.time_base)
+            if duration <= 0 and container.duration:
+                duration = float(container.duration / av.time_base)
+            if duration <= 0:
+                _LETTERBOX_CACHE[cache_key] = None
+                return None
+
+            samples: list[tuple[float, float, float, float, int, int]] = []
+            for fraction in (0.2, 0.35, 0.5, 0.65, 0.8):
+                offset = duration * fraction
+                try:
+                    container.seek(
+                        int(offset / float(stream.time_base)),
+                        stream=stream,
+                        backward=True,
+                    )
+                    frame = next(container.decode(stream), None)
+                except Exception:
+                    frame = None
+                if frame is None or frame.width <= 0 or frame.height <= 0:
+                    continue
+                width, height = frame.width, frame.height
+                sample_width = 270
+                sample_height = max(2, round(sample_width * height / width / 2) * 2)
+                gray = frame.reformat(
+                    width=sample_width, height=sample_height, format="gray"
+                ).to_ndarray()
+                pixels = gray.astype(np.float32)
+                if float(pixels.mean()) < 4.0:
+                    continue
+                row_mean = pixels.mean(axis=1)
+                row_p99 = np.percentile(pixels, 99, axis=1)
+                col_mean = pixels.mean(axis=0)
+                col_p99 = np.percentile(pixels, 99, axis=0)
+                black_rows = (row_mean < 10.0) & (row_p99 < 28.0)
+                black_cols = (col_mean < 10.0) & (col_p99 < 28.0)
+
+                def edge_bands(mask: Any) -> tuple[int, int]:
+                    size = len(mask)
+                    first = 0
+                    while first < size and mask[first]:
+                        first += 1
+                    last = 0
+                    while last < size - first and mask[size - 1 - last]:
+                        last += 1
+                    return first, last
+
+                top_rows, bottom_rows = edge_bands(black_rows)
+                left_cols, right_cols = edge_bands(black_cols)
+                samples.append(
+                    (
+                        top_rows / sample_height,
+                        bottom_rows / sample_height,
+                        left_cols / sample_width,
+                        right_cols / sample_width,
+                        width,
+                        height,
+                    )
+                )
+        finally:
+            container.close()
+
+        if len(samples) >= 3:
+            vertical = [
+                (top, bottom)
+                for top, bottom, left, right, _, _ in samples
+                if top >= 0.03 and bottom >= 0.03 and left < 0.02 and right < 0.02
+            ]
+            horizontal = [
+                (left, right)
+                for top, bottom, left, right, _, _ in samples
+                if left >= 0.03 and right >= 0.03 and top < 0.02 and bottom < 0.02
+            ]
+            threshold = max(2, round(len(samples) * 0.6))
+            width, height = samples[0][4], samples[0][5]
+            if len(vertical) >= threshold:
+                top = float(np.median([item[0] for item in vertical]))
+                bottom = float(np.median([item[1] for item in vertical]))
+                keep = 1.0 - top - bottom
+                if 0.5 <= keep <= 0.96:
+                    crop_h = max(2, int(round(keep * height)) // 2 * 2)
+                    crop_y = max(0, int(round(top * height)) // 2 * 2)
+                    if crop_y + crop_h > height:
+                        crop_h = (height - crop_y) // 2 * 2
+                    if crop_h >= 2:
+                        result = (width, crop_h, 0, crop_y)
+            elif len(horizontal) >= threshold:
+                left = float(np.median([item[0] for item in horizontal]))
+                right = float(np.median([item[1] for item in horizontal]))
+                keep = 1.0 - left - right
+                if 0.5 <= keep <= 0.96:
+                    crop_w = max(2, int(round(keep * width)) // 2 * 2)
+                    crop_x = max(0, int(round(left * width)) // 2 * 2)
+                    if crop_x + crop_w > width:
+                        crop_w = (width - crop_x) // 2 * 2
+                    if crop_w >= 2:
+                        result = (crop_w, height, crop_x, 0)
+    except Exception:
+        result = None
+
+    _LETTERBOX_CACHE[cache_key] = result
+    if result is not None:
+        crop_w, crop_h, crop_x, crop_y = result
+        print(
+            f"      Removing baked-in black borders from {source.name}: "
+            f"{crop_w}x{crop_h}+{crop_x}+{crop_y}.",
+            flush=True,
+        )
+    return result
+
+
+def _video_border_crop(source: Path) -> str:
+    crop = _detect_letterbox_crop(source)
+    if crop is None:
+        return ""
+    return f"crop={crop[0]}:{crop[1]}:{crop[2]}:{crop[3]},"
 
 
 def probe_duration(path: Path) -> float:
@@ -473,6 +631,123 @@ def _as_float(value: Any) -> float:
     return number if math.isfinite(number) and number > 0 else 0.0
 
 
+def _chroma_key_stats(
+    pixels: Any, np: Any
+) -> tuple[float, float]:
+    """Return (dominant chroma fraction, mean channel spread) for an RGB array."""
+    data = pixels.astype(np.int16)
+    r, g, b = data[..., 0], data[..., 1], data[..., 2]
+    green_max = np.maximum(r, b)
+    blue_max = np.maximum(r, g)
+    green = (
+        (g >= 110)
+        & (r <= 115)
+        & (b <= 125)
+        & ((g - green_max) >= 55)
+        & (g * 20 >= green_max * 29)
+    )
+    blue = (
+        (b >= 110)
+        & (r <= 115)
+        & (g <= 125)
+        & ((b - blue_max) >= 55)
+        & (b * 20 >= blue_max * 29)
+    )
+    mask = green | blue
+    fraction = float(mask.mean())
+    if fraction <= 0:
+        return 0.0, 0.0
+    selected = data[mask].astype(np.float32)
+    return fraction, float(np.mean(selected.std(axis=0)))
+
+
+def _is_near_black_frame(pixels: Any, np: Any) -> bool:
+    """Return True when a frame is dark overall with almost no highlights."""
+    data = pixels.astype(np.float32)
+    luminance = 0.2126 * data[..., 0] + 0.7152 * data[..., 1] + 0.0722 * data[..., 2]
+    return bool(
+        float(luminance.mean()) <= DARK_CLIP_MAX_MEAN_LUMA
+        and float(np.percentile(luminance, 99)) <= DARK_CLIP_MAX_P99_LUMA
+    )
+
+
+def _clip_visual_issues(source: Path) -> list[str]:
+    """Sample a clip once and report chroma-key or near-black defects."""
+    try:
+        import av
+        import numpy as np
+    except ImportError:
+        return []
+
+    container = None
+    try:
+        container = av.open(str(source))
+        if not container.streams.video:
+            return []
+        stream = container.streams.video[0]
+        if stream.time_base is None:
+            return []
+        duration = 0.0
+        if stream.duration and stream.time_base:
+            duration = float(stream.duration * stream.time_base)
+        if duration <= 0 and container.duration:
+            duration = float(container.duration / 1_000_000)
+        if duration <= 0:
+            duration = 4.0
+        sample_count = 6 if duration >= 1.5 else 4
+        required = max(2, sample_count // 3)
+        chroma_flagged = 0
+        dark_flagged = 0
+        for index in range(sample_count):
+            target = duration * (index + 0.5) / sample_count
+            try:
+                container.seek(
+                    int(target / stream.time_base), stream=stream, backward=True
+                )
+            except Exception:
+                pass
+            frame = None
+            for candidate in container.decode(stream):
+                frame = candidate
+                if candidate.time is None or candidate.time >= target - 0.05:
+                    break
+            if frame is None:
+                continue
+            image = frame.reformat(width=128, height=128, format="rgb24").to_ndarray()
+            fraction, spread = _chroma_key_stats(image, np)
+            if (
+                fraction >= CHROMA_KEY_MIN_FRACTION
+                and spread <= CHROMA_KEY_MAX_SPREAD
+            ):
+                chroma_flagged += 1
+            if _is_near_black_frame(image, np):
+                dark_flagged += 1
+        issues: list[str] = []
+        if chroma_flagged >= required:
+            issues.append("chroma-key")
+        if dark_flagged >= required:
+            issues.append("near-black")
+        return issues
+    except Exception:
+        return []
+    finally:
+        if container is not None:
+            try:
+                container.close()
+            except Exception:
+                pass
+
+
+def _is_chroma_key_clip(source: Path) -> bool:
+    """Detect stock clips with a flat green/blue chroma-key backdrop."""
+    return "chroma-key" in _clip_visual_issues(source)
+
+
+def _is_near_black_clip(source: Path) -> bool:
+    """Detect stock clips that are almost entirely black or faint light streaks."""
+    return "near-black" in _clip_visual_issues(source)
+
+
 def _pick_video_variant(hit: dict[str, Any]) -> tuple[str, str, int, int] | None:
     videos = hit.get("videos")
     if not isinstance(videos, dict):
@@ -553,6 +828,7 @@ class PixabayClient:
         self._image_cache: dict[str, list[dict[str, Any]]] = {}
         self._used_video_ids: set[str] = set()
         self._used_video_urls: set[str] = set()
+        self._used_video_queries: set[str] = set()
         self._used_image_ids: set[str] = set()
         self._used_image_urls: set[str] = set()
 
@@ -769,6 +1045,10 @@ class PixabayClient:
                     keyword_index,
                     query.casefold() == keyword.casefold(),
                 )
+                if query.casefold() in self._used_video_queries:
+                    # Keep visuals varied: reuse an already-used search phrase only
+                    # when no fresher candidate can fill the shot.
+                    score = round(score - REUSED_QUERY_PENALTY, 4)
                 candidate = _VideoCandidate(
                     order,
                     media_id,
@@ -922,6 +1202,8 @@ class PixabayClient:
             # used keeps every shot unique without letting stale manifests from
             # changed keywords block a fresh pick.
             self._mark_used(footage.kind, footage.media_id, footage.url)
+            if footage.kind == "video" and footage.query:
+                self._used_video_queries.add(footage.query.casefold())
             print(
                 f"      Using cached {footage.kind} footage for scene "
                 f"{scene_number} shot {shot}.",
@@ -962,6 +1244,21 @@ class PixabayClient:
                 print(f"      Video {exc}; trying another ranked result.", flush=True)
                 last_error = str(exc)
                 continue
+            issues = _clip_visual_issues(destination)
+            if issues:
+                labels = {
+                    "chroma-key": "green/blue-screen",
+                    "near-black": "near-black",
+                }
+                description = " and ".join(labels.get(item, item) for item in issues)
+                print(
+                    f"      Rejected {description} clip for scene "
+                    f"{scene_number} shot {shot}; trying another ranked result.",
+                    flush=True,
+                )
+                destination.unlink(missing_ok=True)
+                last_error = f"Rejected a {description} clip."
+                continue
             footage = Footage(
                 destination,
                 "video",
@@ -970,6 +1267,8 @@ class PixabayClient:
                 candidate.url,
             )
             self._mark_used("video", footage.media_id, footage.url)
+            if footage.query:
+                self._used_video_queries.add(footage.query.casefold())
             self._save_footage_manifest(
                 work_dir,
                 scene_number,
@@ -1094,8 +1393,9 @@ def create_scene_video(
         return
 
     duration_text = f"{duration:.3f}"
+    border_crop = _video_border_crop(source) if kind == "video" else ""
     crop_and_scale = (
-        f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase:flags=lanczos,"
+        f"{border_crop}scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase:flags=lanczos,"
         f"crop={WIDTH}:{HEIGHT}"
     )
     if kind == "video":
@@ -1158,6 +1458,29 @@ def create_scene_video(
         write_json(manifest_path, {"key": cache_key, "output": file_stamp(destination)})
 
 
+def _montage_shot_durations(duration: float, count: int) -> list[float]:
+    """Time each shot in a scene montage.
+
+    The first cut arrives early (about 2.6s, capped at 28% of the scene) to give
+    viewers a fast visual change, while the remaining shots split the rest.
+    """
+    if count <= 0:
+        return []
+    if count == 1:
+        return [duration]
+    if count == 2:
+        first = min(2.6, duration * 0.45)
+    else:
+        first = min(2.6, duration * 0.28)
+    first = max(0.5, min(first, duration - 0.6 * (count - 1)))
+    remainder = duration - first
+    durations = [first]
+    for _ in range(count - 2):
+        durations.append(remainder / (count - 1))
+    durations.append(max(0.001, duration - sum(durations)))
+    return durations
+
+
 def create_montage_scene_video(
     shots: list[tuple[Path, str]],
     voice: Path,
@@ -1165,7 +1488,7 @@ def create_montage_scene_video(
     destination: Path,
     cache_key: str = "",
 ) -> None:
-    """Render one scene as equal-length cuts across its ordered footage shots."""
+    """Render one scene as ordered cuts across its footage shots."""
     if not shots:
         raise RuntimeError(f"No footage shots supplied for {destination.name}")
     manifest_path = destination.with_suffix(".render.json")
@@ -1179,17 +1502,16 @@ def create_montage_scene_video(
         return
 
     duration_text = f"{duration:.3f}"
-    slot = duration / len(shots)
-    shot_durations = [slot] * (len(shots) - 1)
-    shot_durations.append(duration - sum(shot_durations))
-    crop_and_scale = (
-        f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase:flags=lanczos,"
-        f"crop={WIDTH}:{HEIGHT}"
-    )
+    shot_durations = _montage_shot_durations(duration, len(shots))
     input_args: list[str] = []
     filters: list[str] = []
     for index, ((source, kind), shot_duration) in enumerate(zip(shots, shot_durations)):
         shot_duration_text = f"{max(0.001, shot_duration):.3f}"
+        border_crop = _video_border_crop(source) if kind == "video" else ""
+        crop_and_scale = (
+            f"{border_crop}scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={WIDTH}:{HEIGHT}"
+        )
         if kind == "video":
             input_args.extend(["-stream_loop", "-1", "-i", str(source)])
             # Keep the source's natural motion: no pulsing or snapping digital zoom.
