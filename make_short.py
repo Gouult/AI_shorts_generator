@@ -340,7 +340,6 @@ def run(args: argparse.Namespace) -> None:
                     work_dir,
                     model_name,
                     hook_text=hook.text,
-                    hook_duration=min(3.5, durations[0]),
                     narration=narration,
                 )
                 break
